@@ -20,7 +20,7 @@ import './FacebookApprovals.css';
 const FACEBOOK_TABLE_ID = 'noXFuxkPOfmqwYMf';
 const N8N_API_KEY = import.meta.env.VITE_N8N_API_KEY;
 
-const FacebookApprovals = () => {
+const FacebookApprovals = ({ onLogout }) => {
   // Data state
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -39,6 +39,7 @@ const FacebookApprovals = () => {
   const [editedHashtags, setEditedHashtags] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [actionStates, setActionStates] = useState({});
 
   // Status options for filter
   const statusOptions = [
@@ -78,9 +79,9 @@ const FacebookApprovals = () => {
   };
 
   // Fetch posts from n8n webhook API (avoids CORS issues with Data Tables API)
-  const fetchPosts = useCallback(async () => {
+  const fetchPosts = useCallback(async ({ showLoading = true } = {}) => {
     try {
-      setLoading(true);
+      if (showLoading) setLoading(true);
       const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/posts`, {
         method: 'GET',
         headers: {
@@ -91,13 +92,16 @@ const FacebookApprovals = () => {
       if (!response.ok) throw new Error('Failed to fetch posts');
       
       const data = await response.json();
-      setPosts(data.rows || data.posts || []);
+      const rows = data.rows || data.posts || [];
+      setPosts(rows);
       setError(null);
+      return rows;
     } catch (err) {
       setError(err.message);
       console.error('Error fetching posts:', err);
+      return [];
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   }, []);
 
@@ -114,82 +118,111 @@ const FacebookApprovals = () => {
     }, 3000);
   };
 
-  // Approve post
-  const approvePost = async (postId) => {
+  const setPostActionState = (postId, state) => {
+    setActionStates(prev => ({ ...prev, [postId]: state }));
+  };
+
+  const clearPostActionState = (postId) => {
+    setActionStates(prev => {
+      const next = { ...prev };
+      delete next[postId];
+      return next;
+    });
+  };
+
+  const wait = (milliseconds) => new Promise(resolve => {
+    window.setTimeout(resolve, milliseconds);
+  });
+
+  const getPostActionEndpoint = (post, action) => {
+    if (post?.status === 'pending_prompt_approval') {
+      return `https://lighthouse.eduq-ai.com/webhook/facebook-prompt-approval?postId=${encodeURIComponent(post.id)}&action=${action}`;
+    }
+    if (post?.status === 'pending_image_approval') {
+      return `https://lighthouse.eduq-ai.com/webhook/facebook-image-approval?postId=${encodeURIComponent(post.id)}&action=${action}`;
+    }
+    return 'https://lighthouse.eduq-ai.com/webhook/dashboard/action';
+  };
+
+  const waitForPostStage = async (postId, predicate, attempts = 20) => {
+    let latestPost = null;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const rows = await fetchPosts({ showLoading: false });
+      latestPost = rows.find(row => String(row.id) === String(postId)) || null;
+      if (latestPost && predicate(latestPost)) return latestPost;
+      await wait(1500);
+    }
+    return latestPost;
+  };
+
+  const runPostAction = async (postId, action) => {
+    const post = posts.find(row => String(row.id) === String(postId));
+    const initialStatus = post?.status || 'pending_content_approval';
+    const initialMessage = action === 'approve'
+      ? 'Submitting approval...'
+      : action === 'reject'
+        ? 'Submitting rejection...'
+        : 'Resetting post...';
+
+    setPostActionState(postId, { action, message: initialMessage });
+
     try {
-      const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          action: 'approve',
-          postId: postId
+      const endpoint = getPostActionEndpoint({ ...post, status: initialStatus }, action);
+      const isDashboardAction = endpoint.endsWith('/dashboard/action');
+      const request = isDashboardAction
+        ? fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, postId })
         })
-      });
-      
-      if (!response.ok) throw new Error('Approval failed');
-      
-      showToast('Post approved successfully!', 'success');
-      await fetchPosts();
+        : fetch(endpoint, { method: 'GET' });
+      const response = await request;
+
+      if (!response.ok) throw new Error(`${action} failed`);
+
+      if (action === 'approve') {
+        const progressMessage = initialStatus === 'pending_image_approval'
+          ? 'Image approved. Publishing post...'
+          : 'Approved. Generating image...';
+        setPostActionState(postId, { action, message: progressMessage });
+
+        const updatedPost = await waitForPostStage(postId, currentPost => {
+          if (initialStatus === 'pending_image_approval') return currentPost.status === 'posted';
+          return Boolean(currentPost.imageUrl) || currentPost.status === 'pending_image_approval';
+        });
+
+        if (initialStatus === 'pending_image_approval' && updatedPost?.status === 'posted') {
+          showToast('Image approved and post published.', 'success');
+        } else if (updatedPost?.imageUrl) {
+          showToast('Image generated. Ready for image approval.', 'success');
+        } else {
+          showToast('Approval submitted. Image generation is still in progress.', 'success');
+        }
+      } else if (action === 'reject') {
+        await waitForPostStage(postId, currentPost => currentPost.status.includes('reject'), 8);
+        showToast('Post rejected.', 'success');
+      } else {
+        await waitForPostStage(postId, currentPost => currentPost.status === 'pending_content_approval', 8);
+        showToast('Post reset to pending.', 'success');
+      }
     } catch (err) {
-      showToast('Failed to approve post', 'error');
-      console.error('Error approving post:', err);
+      showToast(`Failed to ${action} post.`, 'error');
+      console.error(`Error during ${action}:`, err);
+      await fetchPosts({ showLoading: false });
+    } finally {
+      window.setTimeout(() => clearPostActionState(postId), 1200);
     }
   };
 
-  // Reject post
-  const rejectPost = async (postId) => {
-    try {
-      const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          action: 'reject',
-          postId: postId
-        })
-      });
-      
-      if (!response.ok) throw new Error('Rejection failed');
-      
-      showToast('Post rejected', 'success');
-      await fetchPosts();
-    } catch (err) {
-      showToast('Failed to reject post', 'error');
-      console.error('Error rejecting post:', err);
-    }
-  };
+  // Approve content, prompt, or image according to the post's current stage.
+  const approvePost = (postId) => runPostAction(postId, 'approve');
 
-  // Reset post to pending
-  const resetPost = async (postId) => {
-    try {
-      const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          action: 'reset',
-          postId: postId
-        })
-      });
-      
-      if (!response.ok) throw new Error('Reset failed');
-      
-      showToast('Post reset to pending', 'success');
-      await fetchPosts();
-      setSelectedPosts(prev => {
-        const newSet = new Set(prev);
-        newSet.delete(postId);
-        return newSet;
-      });
-    } catch (err) {
-      showToast('Failed to reset post', 'error');
-      console.error('Error resetting post:', err);
-    }
-  };
+  // Reject content, prompt, or image according to the post's current stage.
+  const rejectPost = (postId) => runPostAction(postId, 'reject');
+
+  // Reset a rejected post to content approval.
+  const resetPost = (postId) => runPostAction(postId, 'reset');
+
 
   // Open edit modal
   const openEditModal = (post) => {
@@ -344,6 +377,67 @@ const FacebookApprovals = () => {
     return statusMap[status] || status;
   };
 
+  // Get approval stage and next action labels
+  const getStageInfo = (status, hasImage) => {
+    const stageMap = {
+      pending_content_approval: {
+        label: 'Stage 1: Content review',
+        detail: 'Approve the content to start image generation.',
+        tone: 'content'
+      },
+      pending_prompt_approval: {
+        label: 'Stage 2: Prompt review',
+        detail: 'Review the image prompt before generation.',
+        tone: 'prompt'
+      },
+      generating_image: {
+        label: 'Stage 2: Generating image',
+        detail: 'Image generation is in progress. Please wait.',
+        tone: 'processing'
+      },
+      pending_image_approval: {
+        label: 'Stage 3: Image review',
+        detail: hasImage ? 'Review the generated image before publishing.' : 'Waiting for the generated image.',
+        tone: 'image'
+      },
+      posted: {
+        label: 'Complete: Published',
+        detail: 'This post has been published.',
+        tone: 'complete'
+      },
+      rejected: {
+        label: 'Closed: Rejected',
+        detail: 'Reset the post to send it through approval again.',
+        tone: 'rejected'
+      },
+      prompt_rejected: {
+        label: 'Closed: Prompt rejected',
+        detail: 'Edit the prompt or reset the post to try again.',
+        tone: 'rejected'
+      },
+      image_rejected: {
+        label: 'Closed: Image rejected',
+        detail: 'Edit the prompt or reset the post to try again.',
+        tone: 'rejected'
+      }
+    };
+    return stageMap[status] || {
+      label: 'Approval stage',
+      detail: 'Review the post and choose an action.',
+      tone: 'content'
+    };
+  };
+
+  const getActionLabels = (status) => {
+    if (status === 'pending_prompt_approval') {
+      return { approve: 'Approve Prompt', reject: 'Reject Prompt' };
+    }
+    if (status === 'pending_image_approval') {
+      return { approve: 'Approve Image', reject: 'Reject Image' };
+    }
+    return { approve: 'Approve Content', reject: 'Reject Content' };
+  };
+
   // Get time ago string
   const getTimeAgo = (dateString) => {
     if (!dateString) return 'Unknown date';
@@ -379,7 +473,11 @@ const FacebookApprovals = () => {
 
   // Check if post can be approved/rejected
   const canApproveReject = (post) => {
-    return post.status.includes('pending');
+    return [
+      'pending_content_approval',
+      'pending_prompt_approval',
+      'pending_image_approval'
+    ].includes(post.status);
   };
 
   const filteredPosts = getFilteredPosts();
@@ -393,6 +491,11 @@ const FacebookApprovals = () => {
           <button className="facebook-approvals__refresh-btn" onClick={fetchPosts}>
             Refresh
           </button>
+          {onLogout && (
+            <button className="facebook-approvals__logout-btn" onClick={onLogout}>
+              Sign Out
+            </button>
+          )}
         </div>
       </div>
 
@@ -489,6 +592,9 @@ const FacebookApprovals = () => {
                 const hasImage = post.imageUrl && post.imageUrl.length > 0;
                 const region = post.region || 'HK';
                 const timeAgo = getTimeAgo(post.createdAt || post.postDate);
+                const actionState = actionStates[post.id];
+                const stageInfo = getStageInfo(post.status, hasImage);
+                const actionLabels = getActionLabels(post.status);
 
                 return (
                   <PostCard
@@ -496,6 +602,10 @@ const FacebookApprovals = () => {
                     post={post}
                     statusClass={statusClass}
                     statusText={statusText}
+                    stageInfo={stageInfo}
+                    actionState={actionState}
+                    approveLabel={actionLabels.approve}
+                    rejectLabel={actionLabels.reject}
                     hasImage={hasImage}
                     region={region}
                     timeAgo={timeAgo}
@@ -505,9 +615,9 @@ const FacebookApprovals = () => {
                     onReject={() => rejectPost(post.id)}
                     onEdit={() => openEditModal(post)}
                     onReset={() => resetPost(post.id)}
-                    canApproveReject={canApproveReject(post)}
-                    canEdit={canEditPost(post)}
-                    canReset={canResetPost(post)}
+                    canApproveReject={canApproveReject(post) && !actionState}
+                    canEdit={canEditPost(post) && !actionState}
+                    canReset={canResetPost(post) && !actionState}
                   />
                 );
               })
@@ -640,7 +750,11 @@ const FacebookApprovals = () => {
 const PostCard = ({ 
   post, 
   statusClass, 
-  statusText, 
+  statusText,
+  stageInfo,
+  actionState,
+  approveLabel,
+  rejectLabel,
   hasImage, 
   region, 
   timeAgo,
@@ -683,6 +797,20 @@ const PostCard = ({
       </div>
 
       <div className="post-time">{timeAgo}</div>
+
+      {stageInfo && (
+        <div className={`approval-stage approval-stage--${stageInfo.tone}`}>
+          <div className="approval-stage__label">{stageInfo.label}</div>
+          <div className="approval-stage__detail">{stageInfo.detail}</div>
+        </div>
+      )}
+
+      {actionState && (
+        <div className="post-action-progress" role="status" aria-live="polite">
+          <span className="post-action-progress__spinner" aria-hidden="true"></span>
+          <span>{actionState.message}</span>
+        </div>
+      )}
 
       {post.message && (
         <div className="post-content">
@@ -737,11 +865,11 @@ const PostCard = ({
         <div className="post-actions">
           {canApproveReject && (
             <>
-              <button className="action-btn approve" onClick={onApprove}>
-                Approve
+              <button className="action-btn approve" onClick={onApprove} disabled={Boolean(actionState)}>
+                {actionState?.action === 'approve' ? 'Working...' : approveLabel}
               </button>
-              <button className="action-btn reject" onClick={onReject}>
-                Reject
+              <button className="action-btn reject" onClick={onReject} disabled={Boolean(actionState)}>
+                {actionState?.action === 'reject' ? 'Working...' : rejectLabel}
               </button>
             </>
           )}

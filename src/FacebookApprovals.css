@@ -52,6 +52,27 @@
   box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
 }
 
+.facebook-approvals__logout-btn {
+  background: transparent;
+  color: #4f46e5;
+  border: 1px solid #4f46e5;
+  padding: 7px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.facebook-approvals__logout-btn:hover {
+  background: #eef2ff;
+}
+
+.facebook-approvals__logout-btn:focus-visible,
+.facebook-approvals__refresh-btn:focus-visible {
+  outline: 2px solid #0066ff;
+  outline-offset: 2px;
+}
+
 .facebook-approvals__main {
   padding: 24px;
   max-width: 1400px;
@@ -267,6 +288,61 @@
   color: #A0AEC0;
   font-size: 12px;
   margin-bottom: 12px;
+}
+
+.approval-stage {
+  border-left: 3px solid #667eea;
+  background: #f7f8ff;
+  border-radius: 6px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+}
+
+.approval-stage--content { border-left-color: #4299e1; }
+.approval-stage--prompt { border-left-color: #9f7aea; }
+.approval-stage--processing { border-left-color: #ed8936; }
+.approval-stage--image { border-left-color: #38a169; }
+.approval-stage--complete { border-left-color: #3182ce; }
+.approval-stage--rejected { border-left-color: #e53e3e; }
+
+.approval-stage__label {
+  color: #2d3748;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.approval-stage__detail {
+  color: #718096;
+  font-size: 12px;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
+.post-action-progress {
+  align-items: center;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  color: #1e40af;
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+}
+
+.post-action-progress__spinner {
+  animation: approval-progress-spin 0.8s linear infinite;
+  border: 2px solid #bfdbfe;
+  border-top-color: #2563eb;
+  border-radius: 50%;
+  display: inline-block;
+  height: 14px;
+  width: 14px;
+}
+
+@keyframes approval-progress-spin {
+  to { transform: rotate(360deg); }
 }
 
 .post-content {
