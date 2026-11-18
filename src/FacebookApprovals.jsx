@@ -38,6 +38,8 @@ const FacebookApprovals = ({ onLogout }) => {
   const [editedPrompt, setEditedPrompt] = useState('');
   const [editedHashtags, setEditedHashtags] = useState('');
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showContentEditModal, setShowContentEditModal] = useState(false);
+  const [editedMessage, setEditedMessage] = useState('');
   const [toasts, setToasts] = useState([]);
   const [actionStates, setActionStates] = useState({});
 
@@ -224,12 +226,49 @@ const FacebookApprovals = ({ onLogout }) => {
   const resetPost = (postId) => runPostAction(postId, 'reset');
 
 
-  // Open edit modal
+  // Open image prompt editor
   const openEditModal = (post) => {
     setEditingPost(post);
     setEditedPrompt(post.imagePrompt || '');
     setEditedHashtags(post.hashtags || '');
     setShowEditModal(true);
+  };
+
+  // Open content editor
+  const openContentEditModal = (post) => {
+    setEditingPost(post);
+    setEditedMessage(post.message || '');
+    setShowContentEditModal(true);
+  };
+
+  // Save edited content and return the post to content review
+  const saveContent = async () => {
+    if (!editingPost) {
+      showToast('No post selected', 'error');
+      return;
+    }
+
+    try {
+      const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_content',
+          postId: editingPost.id,
+          message: editedMessage.trim()
+        })
+      });
+
+      if (!response.ok) throw new Error('Failed to save content');
+
+      setShowContentEditModal(false);
+      setEditingPost(null);
+      showToast('Content saved. The post is ready for content review.', 'success');
+      await fetchPosts({ showLoading: false });
+    } catch (err) {
+      showToast('Failed to save content', 'error');
+      console.error('Error saving content:', err);
+    }
   };
 
   // Save edited prompt and hashtags
@@ -456,6 +495,20 @@ const FacebookApprovals = ({ onLogout }) => {
     return date.toLocaleDateString();
   };
 
+  // Check if post content can be edited
+  const canEditContent = (post) => {
+    return post.status === 'pending_content_approval';
+  };
+
+  // Check if a post can move back to content review
+  const canBackToContent = (post) => {
+    return [
+      'pending_prompt_approval',
+      'generating_image',
+      'pending_image_approval'
+    ].includes(post.status);
+  };
+
   // Check if post can be edited
   const canEditPost = (post) => {
     return (
@@ -614,9 +667,13 @@ const FacebookApprovals = ({ onLogout }) => {
                     onApprove={() => approvePost(post.id)}
                     onReject={() => rejectPost(post.id)}
                     onEdit={() => openEditModal(post)}
+                    onEditContent={() => openContentEditModal(post)}
+                    onBackToContent={() => resetPost(post.id)}
                     onReset={() => resetPost(post.id)}
                     canApproveReject={canApproveReject(post) && !actionState}
                     canEdit={canEditPost(post) && !actionState}
+                    canEditContent={canEditContent(post) && !actionState}
+                    canBackToContent={canBackToContent(post) && !actionState}
                     canReset={canResetPost(post) && !actionState}
                   />
                 );
@@ -734,6 +791,46 @@ const FacebookApprovals = ({ onLogout }) => {
         </div>
       )}
 
+      {showContentEditModal && editingPost && (
+        <div className="edit-modal" onClick={() => setShowContentEditModal(false)}>
+          <div className="edit-modal__content" onClick={e => e.stopPropagation()}>
+            <div className="edit-modal__header">
+              <h2>Edit Post Content</h2>
+              <button className="edit-modal__close" onClick={() => setShowContentEditModal(false)}>
+                ×
+              </button>
+            </div>
+            <div className="edit-modal__body">
+              <div className="content-edit-stage-note">
+                Editing content clears any downstream prompt or image so the post can restart at content review.
+              </div>
+              <label className="content-edit-label" htmlFor="content-edit-message">
+                Post Content
+              </label>
+              <textarea
+                id="content-edit-message"
+                className="content-edit-textarea"
+                value={editedMessage}
+                onChange={(event) => setEditedMessage(event.target.value)}
+                rows={14}
+                placeholder="Enter the Facebook post content..."
+              />
+              <div className="edit-modal__char-count">
+                {editedMessage.length} characters
+              </div>
+            </div>
+            <div className="edit-modal__footer">
+              <button className="action-btn reject" onClick={() => setShowContentEditModal(false)}>
+                Cancel
+              </button>
+              <button className="action-btn approve" onClick={saveContent}>
+                Save Content
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Toast Container */}
       <div className="toast-container">
         {toasts.map(toast => (
@@ -763,9 +860,13 @@ const PostCard = ({
   onApprove,
   onReject,
   onEdit,
+  onEditContent,
+  onBackToContent,
   onReset,
   canApproveReject,
   canEdit,
+  canEditContent,
+  canBackToContent,
   canReset
 }) => {
   const [showFullContent, setShowFullContent] = useState(false);
@@ -872,6 +973,18 @@ const PostCard = ({
                 {actionState?.action === 'reject' ? 'Working...' : rejectLabel}
               </button>
             </>
+          )}
+
+          {canEditContent && (
+            <button className="action-btn content-edit" onClick={onEditContent}>
+              Edit Content
+            </button>
+          )}
+
+          {canBackToContent && (
+            <button className="action-btn back-content" onClick={onBackToContent}>
+              Back to Content
+            </button>
           )}
 
           {canEdit && (

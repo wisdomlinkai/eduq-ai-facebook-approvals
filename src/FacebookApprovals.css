@@ -500,6 +500,24 @@
   background: #3182CE;
 }
 
+.action-btn.content-edit {
+  background: #2563eb;
+  color: white;
+}
+
+.action-btn.content-edit:hover {
+  background: #1d4ed8;
+}
+
+.action-btn.back-content {
+  background: #805ad5;
+  color: white;
+}
+
+.action-btn.back-content:hover {
+  background: #6b46c1;
+}
+
 .action-btn.reset {
   background: #9F7AEA;
   color: white;
@@ -537,6 +555,31 @@
   width: 100%;
   max-height: 80vh;
   overflow-y: auto;
+}
+
+.content-edit-stage-note {
+  background: #eff6ff;
+  border-left: 3px solid #2563eb;
+  border-radius: 6px;
+  color: #1e40af;
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+}
+
+.content-edit-label {
+  color: #2d3748;
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.content-edit-textarea {
+  min-height: 260px;
+  resize: vertical;
+  width: 100%;
 }
 
 .edit-modal__header {
