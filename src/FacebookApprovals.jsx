@@ -43,6 +43,7 @@ const FacebookApprovals = ({ onLogout }) => {
   const [editedMessage, setEditedMessage] = useState('');
   const [toasts, setToasts] = useState([]);
   const [actionStates, setActionStates] = useState({});
+  const [savingPrompt, setSavingPrompt] = useState(false);
 
   // Custom post generation state
   const [customBrief, setCustomBrief] = useState('');
@@ -239,20 +240,27 @@ const FacebookApprovals = ({ onLogout }) => {
       if (action === 'approve') {
         const progressMessage = initialStatus === 'pending_image_approval'
           ? 'Image approved. Publishing post...'
-          : 'Approved. Generating image...';
+          : initialStatus === 'pending_prompt_approval'
+            ? 'Prompt approved. Generating a new image...'
+            : 'Content approved. Preparing the image prompt...';
         setPostActionState(postId, { action, message: progressMessage });
 
         const updatedPost = await waitForPostStage(postId, currentPost => {
           if (initialStatus === 'pending_image_approval') return currentPost.status === 'posted';
-          return Boolean(currentPost.imageUrl) || currentPost.status === 'pending_image_approval';
+          if (initialStatus === 'pending_prompt_approval') {
+            return currentPost.status === 'pending_image_approval';
+          }
+          return currentPost.status === 'pending_prompt_approval';
         });
 
         if (initialStatus === 'pending_image_approval' && updatedPost?.status === 'posted') {
           showToast('Image approved and post published.', 'success');
-        } else if (updatedPost?.imageUrl) {
-          showToast('Image generated. Ready for image approval.', 'success');
+        } else if (initialStatus === 'pending_prompt_approval' && updatedPost?.status === 'pending_image_approval') {
+          showToast('New image generated. Ready for image approval.', 'success');
+        } else if (initialStatus === 'pending_content_approval' && updatedPost?.status === 'pending_prompt_approval') {
+          showToast('Content approved. Image prompt is ready for approval.', 'success');
         } else {
-          showToast('Approval submitted. Image generation is still in progress.', 'success');
+          showToast('Approval submitted. The next approval stage is still processing.', 'success');
         }
       } else if (action === 'reject') {
         await waitForPostStage(postId, currentPost => currentPost.status.includes('reject'), 8);
@@ -325,36 +333,80 @@ const FacebookApprovals = ({ onLogout }) => {
     }
   };
 
-  // Save edited prompt and hashtags
+  const savePromptChanges = async () => {
+    if (!editingPost) {
+      throw new Error('No post selected');
+    }
+
+    const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save',
+        postId: editingPost.id,
+        imagePrompt: editedPrompt.trim(),
+        hashtags: editedHashtags.trim()
+      })
+    });
+
+    if (!response.ok) throw new Error('Failed to save image prompt');
+  };
+
+  // Save the prompt without starting image generation.
   const saveEditedPrompt = async () => {
     if (!editingPost) {
       showToast('No post selected', 'error');
       return;
     }
 
+    setSavingPrompt(true);
     try {
-      const response = await fetch(`https://lighthouse.eduq-ai.com/webhook/dashboard/action`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          action: 'save',
-          postId: editingPost.id,
-          imagePrompt: editedPrompt.trim(),
-          hashtags: editedHashtags.trim()
-        })
-      });
-      
-      if (!response.ok) throw new Error('Failed to save');
-      
+      await savePromptChanges();
       setShowEditModal(false);
       setEditingPost(null);
-      showToast('Saved successfully', 'success');
-      await fetchPosts();
+      showToast('Image prompt saved. Approve the prompt to generate a new image.', 'success');
+      await fetchPosts({ showLoading: false });
     } catch (err) {
-      showToast('Failed to save', 'error');
-      console.error('Error saving:', err);
+      showToast('Failed to save image prompt', 'error');
+      console.error('Error saving image prompt:', err);
+    } finally {
+      setSavingPrompt(false);
+    }
+  };
+
+  // Save the edited prompt and immediately send it through the prompt approval stage.
+  const saveAndApprovePrompt = async () => {
+    if (!editingPost) {
+      showToast('No post selected', 'error');
+      return;
+    }
+
+    setSavingPrompt(true);
+    try {
+      await savePromptChanges();
+      const approvalUrl = `https://lighthouse.eduq-ai.com/webhook/facebook-prompt-approval?postId=${encodeURIComponent(editingPost.id)}&action=approve`;
+      const response = await fetch(approvalUrl, { method: 'GET' });
+      if (!response.ok) throw new Error('Prompt approval failed');
+
+      setShowEditModal(false);
+      setEditingPost(null);
+      showToast('Prompt approved. Generating a new image...', 'success');
+      const updatedPost = await waitForPostStage(editingPost.id, (post) => (
+        post.status === 'pending_image_approval' || Boolean(post.imageUrl)
+      ));
+
+      if (updatedPost?.status === 'pending_image_approval' || updatedPost?.imageUrl) {
+        showToast('New image generated. Review it before publishing.', 'success');
+      } else {
+        showToast('Image generation is still in progress. Refresh shortly.', 'success');
+      }
+      await fetchPosts({ showLoading: false });
+    } catch (err) {
+      showToast('Failed to approve prompt and generate image', 'error');
+      console.error('Error approving edited prompt:', err);
+      await fetchPosts({ showLoading: false });
+    } finally {
+      setSavingPrompt(false);
     }
   };
 
@@ -857,6 +909,12 @@ const FacebookApprovals = ({ onLogout }) => {
               <div style={{ marginBottom: '12px', fontSize: '14px', color: '#718096' }}>
                 <strong>Post #{editingPost.id}</strong> - {getStatusText(editingPost.status)}
               </div>
+
+              {editingPost.status === 'pending_prompt_approval' && (
+                <div className="prompt-approval-note">
+                  Save the prompt only to keep it in review, or use <strong>Save &amp; Generate New Image</strong> to approve this prompt and start image generation immediately.
+                </div>
+              )}
               
               {/* Content Preview */}
               {editingPost.message && (
@@ -919,12 +977,17 @@ const FacebookApprovals = ({ onLogout }) => {
             </div>
             
             <div className="edit-modal__footer">
-              <button className="action-btn reject" onClick={() => setShowEditModal(false)}>
+              <button className="action-btn reject" onClick={() => setShowEditModal(false)} disabled={savingPrompt}>
                 Cancel
               </button>
-              <button className="action-btn approve" onClick={saveEditedPrompt}>
-                Save & Approve
+              <button className="action-btn edit" onClick={saveEditedPrompt} disabled={savingPrompt}>
+                {savingPrompt ? 'Saving...' : 'Save Prompt'}
               </button>
+              {editingPost.status === 'pending_prompt_approval' && (
+                <button className="action-btn approve" onClick={saveAndApprovePrompt} disabled={savingPrompt}>
+                  {savingPrompt ? 'Generating...' : 'Save & Generate New Image'}
+                </button>
+              )}
             </div>
           </div>
         </div>
