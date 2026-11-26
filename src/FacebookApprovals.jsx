@@ -192,6 +192,9 @@ const FacebookApprovals = ({ onLogout }) => {
   });
 
   const getPostActionEndpoint = (post, action) => {
+    if (post?.status === 'pending_content_approval') {
+      return `https://lighthouse.eduq-ai.com/webhook/facebook-content-approval?postId=${encodeURIComponent(post.id)}&action=${action}`;
+    }
     if (post?.status === 'pending_prompt_approval') {
       return `https://lighthouse.eduq-ai.com/webhook/facebook-prompt-approval?postId=${encodeURIComponent(post.id)}&action=${action}`;
     }
