@@ -18,6 +18,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import './FacebookApprovals.css';
 
 const FACEBOOK_TABLE_ID = 'noXFuxkPOfmqwYMf';
+const CUSTOM_POST_WEBHOOK = 'https://lighthouse.eduq-ai.com/webhook/dashboard/generate-custom-post';
 const N8N_API_KEY = import.meta.env.VITE_N8N_API_KEY;
 
 const FacebookApprovals = ({ onLogout }) => {
@@ -42,6 +43,13 @@ const FacebookApprovals = ({ onLogout }) => {
   const [editedMessage, setEditedMessage] = useState('');
   const [toasts, setToasts] = useState([]);
   const [actionStates, setActionStates] = useState({});
+
+  // Custom post generation state
+  const [customBrief, setCustomBrief] = useState('');
+  const [customAudience, setCustomAudience] = useState('parents');
+  const [customLanguage, setCustomLanguage] = useState('zh-HK');
+  const [customPostDate, setCustomPostDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [generatingCustomPost, setGeneratingCustomPost] = useState(false);
 
   // Status options for filter
   const statusOptions = [
@@ -118,6 +126,52 @@ const FacebookApprovals = ({ onLogout }) => {
     setTimeout(() => {
       setToasts(prev => prev.filter(t => t.id !== id));
     }, 3000);
+  };
+
+  const generateCustomPost = async (event) => {
+    event.preventDefault();
+    const brief = customBrief.trim();
+
+    if (!brief) {
+      showToast('Paste a topic, news item, or rough notes first.', 'error');
+      return;
+    }
+
+    const audienceLabels = {
+      parents: 'Hong Kong parents and students',
+      schools: 'school leaders, educators, and education institutions',
+      general: 'the general public and education community'
+    };
+
+    setGeneratingCustomPost(true);
+    try {
+      const enrichedBrief = `${brief}\n\nGeneration preferences:\n- Target audience: ${audienceLabels[customAudience]}\n- Language or format: ${customLanguage}`;
+      const response = await fetch(CUSTOM_POST_WEBHOOK, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brief: enrichedBrief,
+          audience: customAudience,
+          language: customLanguage,
+          postDate: customPostDate,
+          region: 'HK'
+        })
+      });
+
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.success === false) {
+        throw new Error(result.message || result.error || 'Custom post generation failed');
+      }
+
+      setCustomBrief('');
+      showToast('Draft created and added to Pending Content review.', 'success');
+      await fetchPosts({ showLoading: false });
+    } catch (err) {
+      console.error('Error generating custom post:', err);
+      showToast(err.message || 'Failed to generate custom post.', 'error');
+    } finally {
+      setGeneratingCustomPost(false);
+    }
   };
 
   const setPostActionState = (postId, state) => {
@@ -573,6 +627,91 @@ const FacebookApprovals = ({ onLogout }) => {
             <div className="value">{stats.posted}</div>
           </div>
         </div>
+
+        {/* Custom Post Generator */}
+        <section className="custom-post-generator" aria-labelledby="custom-post-generator-title">
+          <div className="custom-post-generator__header">
+            <div>
+              <h2 id="custom-post-generator-title">Create a Post from Your Brief</h2>
+              <p>
+                Paste raw news, notes, or an idea. EduQ AI will turn it into a trust-building Facebook post with a relevant product connection and call to action.
+              </p>
+            </div>
+            <span className="custom-post-generator__badge">AI draft</span>
+          </div>
+
+          <form className="custom-post-generator__form" onSubmit={generateCustomPost}>
+            <label className="custom-post-generator__label" htmlFor="custom-post-brief">
+              What should the post be about?
+            </label>
+            <textarea
+              id="custom-post-brief"
+              className="custom-post-generator__textarea"
+              value={customBrief}
+              onChange={(event) => setCustomBrief(event.target.value)}
+              placeholder="Paste raw news, research, a product idea, or rough notes here..."
+              rows={8}
+              maxLength={12000}
+              disabled={generatingCustomPost}
+            />
+            <div className="custom-post-generator__hint">
+              The AI will extract the useful facts, avoid unsupported claims, connect the topic to EduQ AI, and add hashtags.
+            </div>
+
+            <div className="custom-post-generator__options">
+              <div>
+                <label className="custom-post-generator__label" htmlFor="custom-post-audience">Audience</label>
+                <select
+                  id="custom-post-audience"
+                  className="custom-post-generator__select"
+                  value={customAudience}
+                  onChange={(event) => setCustomAudience(event.target.value)}
+                  disabled={generatingCustomPost}
+                >
+                  <option value="parents">Parents and students</option>
+                  <option value="schools">Schools and educators</option>
+                  <option value="general">General education audience</option>
+                </select>
+              </div>
+              <div>
+                <label className="custom-post-generator__label" htmlFor="custom-post-language">Language / format</label>
+                <select
+                  id="custom-post-language"
+                  className="custom-post-generator__select"
+                  value={customLanguage}
+                  onChange={(event) => setCustomLanguage(event.target.value)}
+                  disabled={generatingCustomPost}
+                >
+                  <option value="zh-HK">Hong Kong Traditional Chinese</option>
+                  <option value="en">English</option>
+                  <option value="bilingual">Traditional Chinese and English</option>
+                </select>
+              </div>
+              <div>
+                <label className="custom-post-generator__label" htmlFor="custom-post-date">Post date</label>
+                <input
+                  id="custom-post-date"
+                  className="custom-post-generator__input"
+                  type="date"
+                  value={customPostDate}
+                  onChange={(event) => setCustomPostDate(event.target.value)}
+                  disabled={generatingCustomPost}
+                />
+              </div>
+            </div>
+
+            <div className="custom-post-generator__footer">
+              <span className="custom-post-generator__counter">{customBrief.length.toLocaleString()} / 12,000</span>
+              <button
+                type="submit"
+                className="custom-post-generator__submit"
+                disabled={generatingCustomPost || !customBrief.trim()}
+              >
+                {generatingCustomPost ? 'Generating draft...' : 'Generate Facebook Post'}
+              </button>
+            </div>
+          </form>
+        </section>
 
         {/* Search and Filters */}
         <div className="facebook-approvals__filters">
